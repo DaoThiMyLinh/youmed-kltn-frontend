@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { doctorService, type DoctorCreateRequest } from '../../services/doctor.service';
 import { userService, type AdminCreateUserRequest } from '../../services/user.service';
 import { getActiveSpecialties } from '../../services/specialty.service';
@@ -61,11 +61,7 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({ isOpen, onClos
     }
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
-  const currentRoleConfig = ROLE_OPTIONS.find(r => r.value === role) || ROLE_OPTIONS[0];
-
-  const uniqueSpecialties = React.useMemo(() => {
+  const uniqueSpecialties = useMemo(() => {
     const map = new Map<string, typeof specialties[0]>();
     for (const s of specialties) {
       const key = s.name.trim().toLowerCase();
@@ -82,6 +78,10 @@ export const CreateUserModal: React.FC<CreateUserModalProps> = ({ isOpen, onClos
     }
     return Array.from(map.values());
   }, [specialties, specialtyId]);
+
+  if (!isOpen) return null;
+
+  const currentRoleConfig = ROLE_OPTIONS.find(r => r.value === role) || ROLE_OPTIONS[0];
 
   const availableSpecialtiesForManager = uniqueSpecialties.filter(s => !s.managerName);
   const noSpecialtyAvailable = role === 'DEPARTMENT_MANAGER' && uniqueSpecialties.length > 0 && availableSpecialtiesForManager.length === 0;
