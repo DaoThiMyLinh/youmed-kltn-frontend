@@ -1,7 +1,10 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import axiosClient from '../../api/axiosClient';
 import { Card, Badge, ErrorMessage, EmptyState, Button, Input, PrintReceiptModal, Toast } from '../../components';
-import { FiDollarSign, FiSearch, FiCheckCircle, FiChevronLeft, FiChevronRight, FiX, FiPrinter } from 'react-icons/fi';
+import { FiDollarSign, FiSearch, FiCheckCircle, FiChevronLeft, FiChevronRight, FiX, FiPrinter, FiClock, FiRotateCcw } from 'react-icons/fi';
+import { formatDateVN, parseLocalDateTime } from '../../utils/formatters';
+
+const PAGE_SIZE = 10;
 
 interface Invoice {
   id: number;
@@ -18,6 +21,7 @@ interface Invoice {
   };
   appointment?: {
     id: number;
+    appointmentTime?: string;
   };
 }
 
@@ -27,11 +31,12 @@ const AdminInvoiceList = () => {
   const [error, setError] = useState<string | null>(null);
   const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info' | 'warning'; title: string; message?: string } | null>(null);
   
-  // Search & Pagination state
+  // Tab, Search & Pagination state
+  const [activeTab, setActiveTab] = useState<'PENDING' | 'HISTORY'>('PENDING');
   const [keyword, setKeyword] = useState('');
-  const [statusFilter, setStatusFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState('');
   const [page, setPage] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
 
   // Payment Modal State
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
@@ -42,17 +47,16 @@ const AdminInvoiceList = () => {
   const [printReceiptModalOpen, setPrintReceiptModalOpen] = useState(false);
   const [receiptInvoice, setReceiptInvoice] = useState<Invoice | null>(null);
 
-  const fetchInvoices = async () => {
+  const fetchInvoices = async (overrideKeyword?: string) => {
     try {
       setLoading(true);
       setError(null);
-      let url = `/invoices?page=${page}&size=10`;
-      if (keyword) url += `&keyword=${encodeURIComponent(keyword)}`;
-      if (statusFilter) url += `&status=${statusFilter}`;
-      
+      const kw = overrideKeyword !== undefined ? overrideKeyword : keyword;
+      let url = `/invoices?page=0&size=1000`;
+      if (kw.trim()) url += `&keyword=${encodeURIComponent(kw.trim())}`;
+
       const response = await axiosClient.get<any>(url);
       setInvoices(response.data.content || []);
-      setTotalPages(response.data.totalPages || 0);
     } catch (err: any) {
       setError(err.response?.data?.message || 'Có lỗi xảy ra khi tải danh sách hóa đơn.');
       setInvoices([]);
@@ -63,12 +67,74 @@ const AdminInvoiceList = () => {
 
   useEffect(() => {
     fetchInvoices();
-  }, [page, statusFilter]);
+  }, []);
+
+  const { pendingInvoices, historyInvoices } = useMemo(() => {
+    const now = Date.now();
+    const pending: Invoice[] = [];
+    const history: Invoice[] = [];
+
+    invoices.forEach((inv) => {
+      const refTime = parseLocalDateTime(inv.appointment?.appointmentTime || inv.createdAt)?.getTime() ?? 0;
+      const isFinishedOrPast = inv.status !== 'PENDING' || refTime < now;
+
+      if (isFinishedOrPast) {
+        history.push(inv);
+      } else {
+        pending.push(inv);
+      }
+    });
+
+    // Chờ thanh toán: sắp xếp tăng dần theo thời gian lịch khám (18/12 -> 19/12)
+    pending.sort((a, b) => {
+      const timeA = parseLocalDateTime(a.appointment?.appointmentTime || a.createdAt)?.getTime() ?? 0;
+      const timeB = parseLocalDateTime(b.appointment?.appointmentTime || b.createdAt)?.getTime() ?? 0;
+      return timeA - timeB;
+    });
+
+    // Lịch sử (Đã thanh toán / Đã hủy / Quá giờ): sắp xếp mới nhất trước
+    history.sort((a, b) => {
+      const timeA = parseLocalDateTime(a.paymentDate || a.appointment?.appointmentTime || a.createdAt)?.getTime() ?? 0;
+      const timeB = parseLocalDateTime(b.paymentDate || b.appointment?.appointmentTime || b.createdAt)?.getTime() ?? 0;
+      return timeB - timeA;
+    });
+
+    return { pendingInvoices: pending, historyInvoices: history };
+  }, [invoices]);
+
+  const filteredInvoices = useMemo(() => {
+    const baseList = activeTab === 'PENDING' ? pendingInvoices : historyInvoices;
+    return baseList.filter((inv) => {
+      if (typeFilter && inv.type !== typeFilter) return false;
+      if (activeTab === 'HISTORY' && historyStatusFilter && inv.status !== historyStatusFilter) return false;
+      return true;
+    });
+  }, [activeTab, pendingInvoices, historyInvoices, typeFilter, historyStatusFilter]);
+
+  const totalPages = Math.ceil(filteredInvoices.length / PAGE_SIZE);
+  const paginatedInvoices = useMemo(() => {
+    const start = page * PAGE_SIZE;
+    return filteredInvoices.slice(start, start + PAGE_SIZE);
+  }, [filteredInvoices, page]);
+
+  const handleTabChange = (tab: 'PENDING' | 'HISTORY') => {
+    setActiveTab(tab);
+    setHistoryStatusFilter('');
+    setPage(0);
+  };
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     setPage(0);
     fetchInvoices();
+  };
+
+  const handleResetFilters = () => {
+    setKeyword('');
+    setTypeFilter('');
+    setHistoryStatusFilter('');
+    setPage(0);
+    fetchInvoices('');
   };
 
   const handleOpenPayment = (inv: Invoice) => {
@@ -136,10 +202,52 @@ const AdminInvoiceList = () => {
 
   return (
     <div className="space-y-6 relative">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Thanh toán Viện phí</h1>
-          <p className="text-slate-500 text-sm mt-1">Tra cứu danh sách hóa đơn và tiến hành thu ngân.</p>
+          <p className="text-slate-500 text-sm mt-1">
+            {activeTab === 'PENDING'
+              ? 'Danh sách hóa đơn chờ thanh toán theo thứ tự thời gian tăng dần.'
+              : 'Lịch sử các hóa đơn đã thanh toán, đã hủy hoặc đã quá giờ hẹn.'}
+          </p>
+        </div>
+
+        {/* Tab Switcher: Chờ thanh toán vs Lịch sử */}
+        <div className="inline-flex bg-slate-100/90 p-1.5 rounded-2xl shadow-inner border border-slate-200/60 shrink-0 gap-1.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => handleTabChange('PENDING')}
+            className={`whitespace-nowrap px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center gap-2 cursor-pointer ${
+              activeTab === 'PENDING'
+                ? 'bg-white text-emerald-700 shadow-sm border border-emerald-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <FiDollarSign className="w-4 h-4 shrink-0" />
+            <span>Chờ thanh toán</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+              activeTab === 'PENDING' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
+            }`}>
+              {pendingInvoices.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTabChange('HISTORY')}
+            className={`whitespace-nowrap px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center gap-2 cursor-pointer ${
+              activeTab === 'HISTORY'
+                ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <FiClock className="w-4 h-4 shrink-0" />
+            <span>Lịch sử</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+              activeTab === 'HISTORY' ? 'bg-slate-200 text-slate-800' : 'bg-slate-200 text-slate-600'
+            }`}>
+              {historyInvoices.length}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -147,43 +255,98 @@ const AdminInvoiceList = () => {
         <form onSubmit={handleSearch} className="flex flex-col md:flex-row gap-4 items-end">
           <div className="flex-1 relative w-full">
             <label className="block text-sm font-medium text-slate-700 mb-1">Tìm kiếm</label>
-            <Input
-              type="text"
-              placeholder="Tên bệnh nhân, số điện thoại..."
-              value={keyword}
-              onChange={(e) => setKeyword(e.target.value)}
-            />
+            <div className="relative">
+              <Input
+                type="text"
+                placeholder="Tên bệnh nhân, số điện thoại..."
+                value={keyword}
+                onChange={(e) => setKeyword(e.target.value)}
+                className="pr-9"
+              />
+              {keyword && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setKeyword('');
+                    setPage(0);
+                    fetchInvoices('');
+                  }}
+                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  <FiX className="w-4 h-4" />
+                </button>
+              )}
+            </div>
           </div>
           <div className="w-full md:w-48">
-            <label className="block text-sm font-medium text-slate-700 mb-1">Trạng thái</label>
+            <label className="block text-sm font-medium text-slate-700 mb-1">Loại phí</label>
             <select
-              value={statusFilter}
+              value={typeFilter}
               onChange={(e) => {
-                setStatusFilter(e.target.value);
+                setTypeFilter(e.target.value);
                 setPage(0);
               }}
               className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm"
             >
-              <option value="">Tất cả trạng thái</option>
-              <option value="PENDING">Chưa thanh toán</option>
-              <option value="PAID">Đã thanh toán</option>
+              <option value="">Tất cả loại phí</option>
+              <option value="CONSULTATION">Phí khám bệnh</option>
+              <option value="LAB_TEST">Phí xét nghiệm/CLS</option>
+              <option value="PHARMACY">Tiền thuốc</option>
             </select>
           </div>
-          <Button type="submit" leftIcon={<FiSearch />} className="w-full md:w-auto h-[46px] whitespace-nowrap">
-            Tìm kiếm
-          </Button>
+          {activeTab === 'HISTORY' && (
+            <div className="w-full md:w-48">
+              <label className="block text-sm font-medium text-slate-700 mb-1">Trạng thái</label>
+              <select
+                value={historyStatusFilter}
+                onChange={(e) => {
+                  setHistoryStatusFilter(e.target.value);
+                  setPage(0);
+                }}
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none transition-all text-sm"
+              >
+                <option value="">Tất cả trạng thái</option>
+                <option value="PAID">Đã thanh toán</option>
+                <option value="CANCELLED">Đã hủy</option>
+                <option value="PENDING">Chưa thanh toán (quá giờ)</option>
+              </select>
+            </div>
+          )}
+          <div className="flex items-center gap-2 w-full md:w-auto">
+            <Button type="submit" leftIcon={<FiSearch />} className="flex-1 md:flex-initial h-[46px] whitespace-nowrap">
+              Tìm kiếm
+            </Button>
+            {(keyword || typeFilter || historyStatusFilter) && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                title="Đặt lại bộ lọc"
+                className="h-[46px] px-3 rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                <FiRotateCcw className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </form>
       </Card>
 
       <ErrorMessage message={error} />
 
-      {!loading && invoices.length === 0 ? (
+      {loading ? (
+        <div className="flex justify-center items-center h-64">
+          <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600"></div>
+        </div>
+      ) : !error && paginatedInvoices.length === 0 ? (
         <EmptyState 
-          icon={<FiDollarSign />}
-          title="Không tìm thấy hóa đơn"
-          description="Chưa có dữ liệu hóa đơn nào phù hợp với tìm kiếm."
+          icon={activeTab === 'PENDING' ? <FiDollarSign /> : <FiClock />}
+          title={activeTab === 'PENDING' ? 'Không có hóa đơn chờ thanh toán' : 'Chưa có lịch sử thanh toán'}
+          description={
+            activeTab === 'PENDING'
+              ? 'Hiện chưa có hóa đơn nào đang chờ thu ngân.'
+              : 'Chưa có dữ liệu lịch sử thanh toán nào phù hợp với bộ lọc.'
+          }
         />
-      ) : invoices.length > 0 ? (
+      ) : paginatedInvoices.length > 0 ? (
         <Card className="border-0 shadow-sm ring-1 ring-slate-200">
           <div className="overflow-hidden">
             <table className="w-full text-xs text-left">
@@ -200,19 +363,32 @@ const AdminInvoiceList = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 bg-white">
-                {invoices.map((inv) => (
+                {paginatedInvoices.map((inv) => {
+                  const primaryDate = parseLocalDateTime(inv.appointment?.appointmentTime || inv.createdAt);
+                  const primaryTimeStr = primaryDate
+                    ? primaryDate.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })
+                    : '';
+                  return (
                   <tr key={inv.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="px-3 py-3 whitespace-nowrap font-mono font-semibold text-slate-900">
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold">#{inv.id}</span>
                     </td>
                     <td className="px-3 py-3 whitespace-nowrap">
-                      <div className="font-semibold text-slate-900">
-                        {inv.createdAt ? new Date(inv.createdAt).toLocaleDateString('vi-VN') : '—'}
+                      <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                        <span>{formatDateVN(inv.appointment?.appointmentTime || inv.createdAt)}</span>
+                        {primaryTimeStr && (
+                          <span className="text-[11px] font-medium text-slate-500">{primaryTimeStr}</span>
+                        )}
                       </div>
                       {inv.paymentDate ? (
                         <div className="text-emerald-700 font-medium text-[11px] mt-0.5 flex items-center gap-1">
                           <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0"></span>
-                          Đã thu {new Date(inv.paymentDate).toLocaleDateString('vi-VN')}
+                          Đã thu {formatDateVN(inv.paymentDate)}
+                        </div>
+                      ) : activeTab === 'HISTORY' ? (
+                        <div className="text-slate-500 font-medium text-[11px] mt-0.5 flex items-center gap-1">
+                          <span className="w-1.5 h-1.5 rounded-full bg-slate-400 shrink-0"></span>
+                          Đã quá giờ
                         </div>
                       ) : (
                         <div className="text-amber-600 font-medium text-[11px] mt-0.5 flex items-center gap-1">
@@ -270,7 +446,7 @@ const AdminInvoiceList = () => {
                             In biên lai
                           </Button>
                         )}
-                        {inv.status === 'PENDING' && (
+                        {activeTab === 'PENDING' && inv.status === 'PENDING' && (
                           <Button 
                             size="sm"
                             onClick={() => handleOpenPayment(inv)}
@@ -280,10 +456,16 @@ const AdminInvoiceList = () => {
                             Thanh toán
                           </Button>
                         )}
+                        {activeTab === 'HISTORY' && inv.status === 'PENDING' && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-medium">
+                            Đã quá giờ
+                          </span>
+                        )}
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

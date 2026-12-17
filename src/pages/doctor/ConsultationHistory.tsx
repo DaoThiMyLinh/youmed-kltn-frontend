@@ -5,6 +5,7 @@ import { FiFileText, FiSearch, FiClock, FiCalendar, FiUser, FiActivity, FiCheckC
 import { consultationService } from '../../services/consultation.service';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
+import { parseLocalDateTime, formatDateVN } from '../../utils/formatters';
 
 interface HistoryItem {
   id: string | number;
@@ -29,8 +30,8 @@ const ConsultationHistory = () => {
     try {
       setLoading(true);
       const [medicalRecordsRes, appointmentsRes] = await Promise.all([
-        consultationService.getMedicalRecordsHistory(0, 50),
-        consultationService.getDoctorAppointments(0, 50, 'appointmentTime', 'DESC')
+        consultationService.getMedicalRecordsHistory(0, 200),
+        consultationService.getDoctorAppointments(0, 200, 'appointmentTime', 'DESC')
       ]);
 
       // Chỉ lấy các ca khám ĐÃ THỰC SỰ HOÀN THÀNH (status === 'COMPLETED')
@@ -41,7 +42,7 @@ const ConsultationHistory = () => {
         return {
           id: mr ? mr.id : `apt-${apt.id}`,
           type: 'COMPLETED',
-          date: mr?.createdAt || apt.appointmentTime,
+          date: apt.appointmentTime || mr?.createdAt || '',
           patientName: apt.patientName || (mr?.patientName || `PT-${apt.patientId}`),
           patientId: apt.patientId,
           diagnosisOrReason: mr?.diagnosis ? `${t('appointment.diagnosis')}: ${mr.diagnosis}` : `${t('appointment.reason')}: ${apt.reason || 'Đã hoàn tất khám'}`,
@@ -64,9 +65,11 @@ const ConsultationHistory = () => {
           fullAppointment: apt
         }));
 
-      const combined = [...completedRecords, ...cancelledAppointments].sort((a, b) => 
-        new Date(b.date).getTime() - new Date(a.date).getTime()
-      );
+      const combined = [...completedRecords, ...cancelledAppointments].sort((a, b) => {
+        const timeA = parseLocalDateTime(a.date)?.getTime() || 0;
+        const timeB = parseLocalDateTime(b.date)?.getTime() || 0;
+        return timeB - timeA;
+      });
 
       setRecords(combined);
     } catch (error) {
@@ -171,7 +174,9 @@ const ConsultationHistory = () => {
         </motion.div>
       ) : (
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="grid grid-cols-1 gap-5">
-          {filteredRecords.map((record) => (
+          {filteredRecords.map((record) => {
+            const recordDate = parseLocalDateTime(record.date);
+            return (
             <motion.div key={record.id} variants={itemVariants} className="bg-white rounded-3xl shadow-sm border border-slate-100 hover:shadow-lg transition-all group overflow-hidden">
               <div className="p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 relative">
                 <div className={`absolute top-0 left-0 w-1.5 h-full ${record.type === 'COMPLETED' ? 'bg-emerald-500' : 'bg-red-500'}`}></div>
@@ -180,10 +185,10 @@ const ConsultationHistory = () => {
                 <div className="flex items-center gap-5 md:w-1/4 pl-2">
                   <div className={`flex flex-col items-center justify-center p-4 rounded-2xl border min-w-[90px] shadow-sm transition-colors ${record.type === 'COMPLETED' ? 'bg-emerald-50 border-emerald-100 text-emerald-600' : 'bg-red-50 border-red-100 text-red-600'}`}>
                     <span className="text-sm font-bold uppercase tracking-wider mb-1">
-                      {record.date ? new Date(record.date).toLocaleString(i18n.language === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' }) : 'N/A'}
+                      {recordDate ? recordDate.toLocaleString(i18n.language === 'vi' ? 'vi-VN' : 'en-US', { month: 'short' }) : 'N/A'}
                     </span>
                     <span className="text-4xl font-black text-slate-900">
-                      {record.date ? new Date(record.date).getDate() : '-'}
+                      {recordDate ? recordDate.getDate() : '-'}
                     </span>
                   </div>
                   <div>
@@ -191,11 +196,11 @@ const ConsultationHistory = () => {
                       <div className="w-8 h-8 rounded-full bg-slate-100 flex items-center justify-center">
                          <FiClock className="w-4 h-4 text-slate-500" /> 
                       </div>
-                      {record.date ? new Date(record.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : 'N/A'}
+                      {recordDate ? recordDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : 'N/A'}
                     </div>
                     <div className="flex items-center gap-2 text-slate-400 text-sm font-semibold ml-1">
                       <FiCalendar className="w-4 h-4 text-slate-300" /> 
-                      {record.date ? new Date(record.date).getFullYear() : 'N/A'}
+                      {recordDate ? recordDate.getFullYear() : 'N/A'}
                     </div>
                   </div>
                 </div>
@@ -218,7 +223,7 @@ const ConsultationHistory = () => {
                      {record.followUpDate && (
                        <div className="mt-2.5 pt-2 border-t border-slate-200/60 flex items-center gap-1.5 text-xs font-bold text-emerald-700">
                          <FiCalendar className="w-3.5 h-3.5 text-emerald-600" />
-                         <span>Hẹn tái khám: {new Date(record.followUpDate).toLocaleDateString('vi-VN')}</span>
+                         <span>Hẹn tái khám: {formatDateVN(record.followUpDate)}</span>
                        </div>
                      )}
                   </div>
@@ -242,7 +247,8 @@ const ConsultationHistory = () => {
 
               </div>
             </motion.div>
-          ))}
+            );
+          })}
         </motion.div>
       )}
     </div>

@@ -9,6 +9,7 @@ import type { Appointment } from '../../types/patient';
 import type { MedicalRecord } from '../../types/consultation';
 import { Link } from 'react-router-dom';
 import { motion } from 'framer-motion';
+import { parseLocalDateTime, formatDateVN } from '../../utils/formatters';
 
 const DoctorDashboard = () => {
   const { t, i18n } = useTranslation();
@@ -25,17 +26,21 @@ const DoctorDashboard = () => {
         setLoading(true);
         const [metricsData, aptData, recordData] = await Promise.all([
           scheduleService.getDoctorMetrics(),
-          consultationService.getDoctorAppointments(0, 50, 'appointmentTime', 'ASC'),
+          consultationService.getDoctorAppointments(0, 200, 'appointmentTime', 'ASC'),
           consultationService.getMedicalRecordsHistory(0, 20)
         ]);
         
         setMetrics(metricsData);
         
-        const now = new Date().getTime();
-        const upcoming = aptData.content.find(a => 
-          (a.status === 'PENDING' || a.status === 'CONFIRMED' || a.status === 'CHECKED_IN') && 
-          new Date(a.appointmentTime).getTime() >= now
-        );
+        const now = Date.now();
+        const upcoming = aptData.content.find(a => {
+          const aptDate = parseLocalDateTime(a.appointmentTime);
+          return (
+            (a.status === 'PENDING' || a.status === 'CONFIRMED' || a.status === 'CHECKED_IN' || a.status === 'IN_PROGRESS') &&
+            aptDate !== null &&
+            aptDate.getTime() >= now
+          );
+        });
         setUpcomingAppointment(upcoming || null);
 
         const myAppointmentIds = aptData.content.map(a => a.id);
@@ -190,10 +195,10 @@ const DoctorDashboard = () => {
               <div className="flex flex-col sm:flex-row gap-6 p-6 rounded-2xl border border-emerald-100 bg-emerald-50/30 group hover:bg-emerald-50/50 transition-colors">
                 
                 <div className="flex-shrink-0 flex flex-col items-center justify-center p-4 bg-white rounded-xl border border-emerald-100 w-32 shadow-sm">
-                  <span className="text-sm font-bold text-emerald-500 uppercase tracking-widest">{new Date(upcomingAppointment.appointmentTime).toLocaleString(i18n.language === 'en' ? 'en-US' : 'vi-VN', { month: 'short' })}</span>
-                  <span className="text-4xl font-black text-slate-900 my-1">{new Date(upcomingAppointment.appointmentTime).getDate()}</span>
+                  <span className="text-sm font-bold text-emerald-500 uppercase tracking-widest">{(parseLocalDateTime(upcomingAppointment.appointmentTime) || new Date(upcomingAppointment.appointmentTime)).toLocaleString(i18n.language === 'en' ? 'en-US' : 'vi-VN', { month: 'short' })}</span>
+                  <span className="text-4xl font-black text-slate-900 my-1">{(parseLocalDateTime(upcomingAppointment.appointmentTime) || new Date(upcomingAppointment.appointmentTime)).getDate()}</span>
                   <span className="text-sm font-semibold text-slate-500 bg-slate-100 px-2.5 py-0.5 rounded-md mt-1">
-                    {new Date(upcomingAppointment.appointmentTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
+                    {(parseLocalDateTime(upcomingAppointment.appointmentTime) || new Date(upcomingAppointment.appointmentTime)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}
                   </span>
                 </div>
                 
@@ -274,7 +279,7 @@ const DoctorDashboard = () => {
                     </Link>
                   </div>
                   <p className="text-xs font-semibold text-slate-400 mt-3 bg-slate-50 inline-block px-2 py-0.5 rounded">
-                    {recentRecord.createdAt ? new Date(recentRecord.createdAt).toLocaleDateString() : 'N/A'}
+                    {formatDateVN(recentAppointment?.appointmentTime || recentRecord.createdAt, 'N/A')}
                   </p>
                 </div>
                 
@@ -290,7 +295,7 @@ const DoctorDashboard = () => {
                     </Link>
                   </div>
                   <p className="text-xs font-semibold text-slate-400 mt-3 bg-slate-50 inline-block px-2 py-0.5 rounded">
-                    {recentRecord.createdAt ? new Date(recentRecord.createdAt).toLocaleDateString() : 'N/A'}
+                    {formatDateVN(recentAppointment?.appointmentTime || recentRecord.createdAt, 'N/A')}
                   </p>
                 </div>
               </div>

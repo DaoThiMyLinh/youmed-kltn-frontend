@@ -1,9 +1,43 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { getAllAppointments, checkInPatient } from '../../services/appointment.service';
 import type { Appointment, AppointmentStatus } from '../../types/patient';
 import { Card, Badge, ErrorMessage, EmptyState, Button, Toast, ConfirmModal } from '../../components';
-import { FiCalendar, FiCheckCircle, FiSearch, FiX, FiRotateCcw } from 'react-icons/fi';
-import { formatGender } from '../../utils/formatters';
+import { FiCalendar, FiCheckCircle, FiSearch, FiX, FiRotateCcw, FiClock } from 'react-icons/fi';
+import { formatGender, getLocalDateString, parseLocalDateTime, formatDateVN } from '../../utils/formatters';
+
+const PAGE_SIZE = 10;
+const CHECKIN_TIME_CONSTRAINT_ENABLED =
+  String(import.meta.env.VITE_CHECKIN_TIME_CONSTRAINT_ENABLED || 'false').toLowerCase() === 'true';
+const CHECKIN_EARLY_MINUTES = Number(import.meta.env.VITE_CHECKIN_EARLY_MINUTES || 30);
+
+const getCheckInAvailability = (appointmentTime: string) => {
+  if (!CHECKIN_TIME_CONSTRAINT_ENABLED) {
+    return { allowed: true, reason: null as string | null };
+  }
+  const aptDate = parseLocalDateTime(appointmentTime);
+  if (!aptDate) {
+    return { allowed: true, reason: null as string | null };
+  }
+  const now = Date.now();
+  const earliestMs = aptDate.getTime() - CHECKIN_EARLY_MINUTES * 60 * 1000;
+
+  if (now < earliestMs) {
+    const earliestDate = new Date(earliestMs);
+    const hhmm = earliestDate.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false });
+    const ddmm = `${String(earliestDate.getDate()).padStart(2, '0')}/${String(earliestDate.getMonth() + 1).padStart(2, '0')}`;
+    return {
+      allowed: false,
+      reason: `Mở check-in từ ${hhmm} (${ddmm})`,
+    };
+  }
+  if (now > aptDate.getTime()) {
+    return {
+      allowed: false,
+      reason: 'Đã quá giờ hẹn khám',
+    };
+  }
+  return { allowed: true, reason: null as string | null };
+};
 
 const AdminAppointmentList = () => {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -31,20 +65,21 @@ const AdminAppointmentList = () => {
   });
   const [actionLoading, setActionLoading] = useState(false);
 
-  // Pagination & Filter
+  // Tab, Pagination & Filter
+  const [activeTab, setActiveTab] = useState<'UPCOMING' | 'HISTORY'>('UPCOMING');
   const [page, setPage] = useState(0);
-  const [totalPages, setTotalPages] = useState(0);
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [keyword, setKeyword] = useState<string>('');
   const [dateFilter, setDateFilter] = useState<string>('');
 
-  const fetchAppointments = async () => {
+  const fetchAppointments = async (overrideKeyword?: string, overrideDate?: string) => {
     try {
       setLoading(true);
       setError(null);
-      const data = await getAllAppointments(page, 10, statusFilter, keyword, dateFilter);
-      setAppointments(data.content);
-      setTotalPages(data.totalPages);
+      const kw = overrideKeyword !== undefined ? overrideKeyword : keyword;
+      const dt = overrideDate !== undefined ? overrideDate : dateFilter;
+      const data = await getAllAppointments(0, 1000, 'ALL', kw, dt, 'appointmentTime', 'ASC');
+      setAppointments(data.content || []);
     } catch (err: any) {
       setError(err.response?.data?.message || 'Có lỗi xảy ra khi tải danh sách lịch hẹn.');
     } finally {
@@ -54,7 +89,61 @@ const AdminAppointmentList = () => {
 
   useEffect(() => {
     fetchAppointments();
-  }, [page, statusFilter, dateFilter]);
+  }, [dateFilter]);
+
+  const { upcomingAppointments, historyAppointments } = useMemo(() => {
+    const now = Date.now();
+    const upcoming: Appointment[] = [];
+    const history: Appointment[] = [];
+
+    appointments.forEach((apt) => {
+      const aptTime = parseLocalDateTime(apt.appointmentTime)?.getTime() ?? 0;
+      const isFinishedOrPast =
+        apt.status === 'COMPLETED' ||
+        apt.status === 'CANCELLED' ||
+        aptTime < now;
+
+      if (isFinishedOrPast) {
+        history.push(apt);
+      } else {
+        upcoming.push(apt);
+      }
+    });
+
+    // Lịch hẹn sắp tới: sắp xếp tăng dần theo thời gian (18/12 -> 19/12)
+    upcoming.sort((a, b) => {
+      const timeA = parseLocalDateTime(a.appointmentTime)?.getTime() ?? 0;
+      const timeB = parseLocalDateTime(b.appointmentTime)?.getTime() ?? 0;
+      return timeA - timeB;
+    });
+
+    // Lịch sử: sắp xếp mới nhất trước
+    history.sort((a, b) => {
+      const timeA = parseLocalDateTime(a.appointmentTime)?.getTime() ?? 0;
+      const timeB = parseLocalDateTime(b.appointmentTime)?.getTime() ?? 0;
+      return timeB - timeA;
+    });
+
+    return { upcomingAppointments: upcoming, historyAppointments: history };
+  }, [appointments]);
+
+  const filteredAppointments = useMemo(() => {
+    const baseList = activeTab === 'UPCOMING' ? upcomingAppointments : historyAppointments;
+    if (statusFilter === 'ALL') return baseList;
+    return baseList.filter((apt) => apt.status === statusFilter);
+  }, [activeTab, upcomingAppointments, historyAppointments, statusFilter]);
+
+  const totalPages = Math.ceil(filteredAppointments.length / PAGE_SIZE);
+  const paginatedAppointments = useMemo(() => {
+    const start = page * PAGE_SIZE;
+    return filteredAppointments.slice(start, start + PAGE_SIZE);
+  }, [filteredAppointments, page]);
+
+  const handleTabChange = (tab: 'UPCOMING' | 'HISTORY') => {
+    setActiveTab(tab);
+    setStatusFilter('ALL');
+    setPage(0);
+  };
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
@@ -67,6 +156,7 @@ const AdminAppointmentList = () => {
     setDateFilter('');
     setStatusFilter('ALL');
     setPage(0);
+    fetchAppointments('', '');
   };
 
   const setQuickDate = (type: 'today' | 'tomorrow' | 'all') => {
@@ -110,7 +200,7 @@ const AdminAppointmentList = () => {
           <div className="flex items-center justify-between pt-2 border-t border-slate-200/60">
             <span className="text-xs font-semibold text-slate-500">Giờ hẹn khám</span>
             <span className="font-bold text-emerald-800 text-sm">
-              {new Date(apt.appointmentTime).toLocaleDateString('vi-VN')} ({new Date(apt.appointmentTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })})
+              {formatDateVN(apt.appointmentTime)} ({(parseLocalDateTime(apt.appointmentTime) || new Date(apt.appointmentTime)).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })})
             </span>
           </div>
         </div>
@@ -166,7 +256,7 @@ const AdminAppointmentList = () => {
           <div className="flex items-center justify-between pt-2 border-t border-slate-200/60">
             <span className="text-xs font-semibold text-slate-500">Thời gian hẹn</span>
             <span className="font-bold text-emerald-800 text-sm">
-              {new Date(apt.appointmentTime).toLocaleDateString('vi-VN')} ({new Date(apt.appointmentTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })})
+              {formatDateVN(apt.appointmentTime)} ({(parseLocalDateTime(apt.appointmentTime) || new Date(apt.appointmentTime)).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })})
             </span>
           </div>
         </div>
@@ -212,10 +302,52 @@ const AdminAppointmentList = () => {
 
   return (
     <div className="space-y-6">
-      <div className="flex justify-between items-center">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Quản lý Lịch hẹn</h1>
-          <p className="text-slate-500 text-sm mt-1">Xem danh sách lịch hẹn và check-in cho bệnh nhân.</p>
+          <p className="text-slate-500 text-sm mt-1">
+            {activeTab === 'UPCOMING'
+              ? 'Danh sách lịch hẹn sắp tới theo thứ tự thời gian tăng dần để duyệt và check-in.'
+              : 'Lịch sử các ca khám đã hoàn thành, đã hủy hoặc đã qua thời gian hẹn.'}
+          </p>
+        </div>
+
+        {/* Tab Switcher: Lịch hẹn sắp tới vs Lịch sử */}
+        <div className="inline-flex bg-slate-100/90 p-1.5 rounded-2xl shadow-inner border border-slate-200/60 shrink-0 gap-1.5 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => handleTabChange('UPCOMING')}
+            className={`whitespace-nowrap px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center gap-2 cursor-pointer ${
+              activeTab === 'UPCOMING'
+                ? 'bg-white text-emerald-700 shadow-sm border border-emerald-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <FiCalendar className="w-4 h-4 shrink-0" />
+            <span>Lịch hẹn</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+              activeTab === 'UPCOMING' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'
+            }`}>
+              {upcomingAppointments.length}
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleTabChange('HISTORY')}
+            className={`whitespace-nowrap px-4 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all duration-200 flex items-center gap-2 cursor-pointer ${
+              activeTab === 'HISTORY'
+                ? 'bg-white text-slate-900 shadow-sm border border-slate-200/80'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+            }`}
+          >
+            <FiClock className="w-4 h-4 shrink-0" />
+            <span>Lịch sử</span>
+            <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+              activeTab === 'HISTORY' ? 'bg-slate-200 text-slate-800' : 'bg-slate-200 text-slate-600'
+            }`}>
+              {historyAppointments.length}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -239,7 +371,11 @@ const AdminAppointmentList = () => {
                 {keyword && (
                   <button
                     type="button"
-                    onClick={() => { setKeyword(''); setPage(0); }}
+                    onClick={() => {
+                      setKeyword('');
+                      setPage(0);
+                      fetchAppointments('', dateFilter);
+                    }}
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
                     <FiX className="w-4 h-4" />
@@ -277,13 +413,24 @@ const AdminAppointmentList = () => {
                 }}
                 className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-white focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 outline-none text-sm transition-all text-slate-700"
               >
-                <option value="ALL">Tất cả trạng thái</option>
-                <option value="PENDING">Chờ duyệt</option>
-                <option value="CONFIRMED">Đã xác nhận</option>
-                <option value="CHECKED_IN">Đã Check-in</option>
-                <option value="IN_PROGRESS">Đang khám</option>
-                <option value="COMPLETED">Hoàn thành</option>
-                <option value="CANCELLED">Đã hủy</option>
+                {activeTab === 'UPCOMING' ? (
+                  <>
+                    <option value="ALL">Tất cả trạng thái</option>
+                    <option value="PENDING">Chờ duyệt</option>
+                    <option value="CONFIRMED">Đã xác nhận</option>
+                    <option value="CHECKED_IN">Đã Check-in</option>
+                    <option value="IN_PROGRESS">Đang khám</option>
+                  </>
+                ) : (
+                  <>
+                    <option value="ALL">Tất cả trạng thái</option>
+                    <option value="COMPLETED">Hoàn thành</option>
+                    <option value="CANCELLED">Đã hủy</option>
+                    <option value="PENDING">Chờ duyệt (quá giờ)</option>
+                    <option value="CONFIRMED">Đã xác nhận (quá giờ)</option>
+                    <option value="CHECKED_IN">Đã Check-in (quá giờ)</option>
+                  </>
+                )}
               </select>
             </div>
 
@@ -312,7 +459,7 @@ const AdminAppointmentList = () => {
               type="button"
               onClick={() => setQuickDate('today')}
               className={`px-2.5 py-1 rounded-lg font-medium transition-all ${
-                dateFilter === new Date().toISOString().split('T')[0]
+                dateFilter === getLocalDateString()
                   ? 'bg-emerald-100 text-emerald-800 font-semibold ring-1 ring-emerald-300'
                   : 'bg-slate-100 hover:bg-slate-200/80 text-slate-600'
               }`}
@@ -345,11 +492,15 @@ const AdminAppointmentList = () => {
         <div className="flex justify-center items-center h-64">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-emerald-600"></div>
         </div>
-      ) : !error && appointments.length === 0 ? (
+      ) : !error && paginatedAppointments.length === 0 ? (
         <EmptyState 
-          icon={<FiCalendar />}
-          title="Không có lịch hẹn"
-          description="Không tìm thấy lịch hẹn nào phù hợp."
+          icon={activeTab === 'UPCOMING' ? <FiCalendar /> : <FiClock />}
+          title={activeTab === 'UPCOMING' ? 'Không có lịch hẹn sắp tới' : 'Chưa có lịch sử lịch hẹn'}
+          description={
+            activeTab === 'UPCOMING'
+              ? 'Không tìm thấy lịch hẹn sắp tới nào phù hợp.'
+              : 'Không tìm thấy dữ liệu lịch sử nào phù hợp.'
+          }
         />
       ) : (
         <Card className="overflow-hidden border-0 shadow-sm ring-1 ring-slate-200">
@@ -366,7 +517,7 @@ const AdminAppointmentList = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {appointments.map((apt) => (
+                {paginatedAppointments.map((apt) => (
                   <tr key={apt.id} className="hover:bg-slate-50/50 transition-colors">
                     <td className="px-6 py-4 font-mono font-medium text-slate-900">
                       #{apt.id}
@@ -396,10 +547,10 @@ const AdminAppointmentList = () => {
                     </td>
                     <td className="px-6 py-4">
                       <div className="text-slate-900 font-medium whitespace-nowrap">
-                        {new Date(apt.appointmentTime).toLocaleDateString('vi-VN')}
+                        {formatDateVN(apt.appointmentTime)}
                       </div>
                       <div className="text-sm text-slate-500 whitespace-nowrap">
-                        {new Date(apt.appointmentTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
+                        {(parseLocalDateTime(apt.appointmentTime) || new Date(apt.appointmentTime)).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })}
                       </div>
                       {apt.reason && (
                         <div className="text-xs text-slate-500 mt-1.5 italic max-w-[150px] truncate" title={apt.reason}>
@@ -411,7 +562,7 @@ const AdminAppointmentList = () => {
                       {getStatusBadge(apt.status)}
                     </td>
                     <td className="px-6 py-4 whitespace-nowrap text-right">
-                      {apt.status === 'PENDING' && (
+                      {activeTab === 'UPCOMING' && apt.status === 'PENDING' && (
                         <Button 
                           size="sm"
                           onClick={() => handleConfirm(apt)}
@@ -420,15 +571,31 @@ const AdminAppointmentList = () => {
                           Xác nhận
                         </Button>
                       )}
-                      {apt.status === 'CONFIRMED' && (
-                        <Button 
-                          size="sm"
-                          onClick={() => handleCheckIn(apt)}
-                          leftIcon={<FiCheckCircle />}
-                          className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer shadow-xs"
-                        >
-                          Check-in
-                        </Button>
+                      {activeTab === 'UPCOMING' && apt.status === 'CONFIRMED' && (() => {
+                        const checkInStatus = getCheckInAvailability(apt.appointmentTime);
+                        return checkInStatus.allowed ? (
+                          <Button 
+                            size="sm"
+                            onClick={() => handleCheckIn(apt)}
+                            leftIcon={<FiCheckCircle />}
+                            className="bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer shadow-xs"
+                          >
+                            Check-in
+                          </Button>
+                        ) : (
+                          <span
+                            title={checkInStatus.reason || undefined}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-slate-500 border border-slate-200 text-xs font-medium cursor-not-allowed"
+                          >
+                            <FiClock className="w-3.5 h-3.5 shrink-0" />
+                            <span>{checkInStatus.reason}</span>
+                          </span>
+                        );
+                      })()}
+                      {activeTab === 'HISTORY' && apt.status !== 'COMPLETED' && apt.status !== 'CANCELLED' && (
+                        <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-xs font-medium">
+                          Đã quá giờ
+                        </span>
                       )}
                     </td>
                   </tr>

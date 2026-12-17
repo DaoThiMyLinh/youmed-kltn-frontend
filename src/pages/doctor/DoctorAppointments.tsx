@@ -6,6 +6,7 @@ import { consultationService } from '../../services/consultation.service';
 import type { Appointment } from '../../types/patient';
 import { useTranslation } from 'react-i18next';
 import { motion } from 'framer-motion';
+import { parseLocalDateTime, formatDateVN } from '../../utils/formatters';
 
 const DoctorAppointments = () => {
   const [appointments, setAppointments] = useState<Appointment[]>([]);
@@ -35,8 +36,15 @@ const DoctorAppointments = () => {
   const fetchAppointments = async () => {
     try {
       setLoading(true);
-      const data = await consultationService.getDoctorAppointments(0, 50, 'appointmentTime', 'ASC');
-      setAppointments(data.content.filter(apt => apt.status !== 'COMPLETED' && apt.status !== 'CANCELLED'));
+      const data = await consultationService.getDoctorAppointments(0, 200, 'appointmentTime', 'ASC');
+      const now = Date.now();
+      setAppointments(
+        data.content.filter(apt => {
+          if (apt.status === 'COMPLETED' || apt.status === 'CANCELLED') return false;
+          const aptDate = parseLocalDateTime(apt.appointmentTime);
+          return aptDate !== null && aptDate.getTime() >= now;
+        })
+      );
     } catch (error) {
       console.error('Failed to fetch appointments', error);
     } finally {
@@ -62,7 +70,7 @@ const DoctorAppointments = () => {
           </div>
           <div className="flex justify-between items-center">
             <span className="text-slate-500 font-semibold">Giờ hẹn:</span>
-            <span className="font-medium text-slate-800">{new Date(apt.appointmentTime).toLocaleDateString('vi-VN')} {new Date(apt.appointmentTime).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}</span>
+            <span className="font-medium text-slate-800">{formatDateVN(apt.appointmentTime)} {(parseLocalDateTime(apt.appointmentTime) || new Date(apt.appointmentTime)).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
           </div>
         </div>
       ),
@@ -131,7 +139,7 @@ const DoctorAppointments = () => {
            </div>
            <div>
             <h1 className="text-3xl font-extrabold text-slate-900 tracking-tight mb-1">{t('menu.appointments')}</h1>
-            <p className="text-slate-500">Quản lý danh sách bệnh nhân đặt khám hôm nay.</p>
+            <p className="text-slate-500">Quản lý danh sách lịch hẹn khám sắp tới của bạn.</p>
            </div>
         </div>
         <Button 
@@ -160,7 +168,9 @@ const DoctorAppointments = () => {
         </motion.div>
       ) : (
         <motion.div variants={containerVariants} initial="hidden" animate="visible" className="grid grid-cols-1 gap-5">
-          {appointments.map((apt) => (
+          {appointments.map((apt) => {
+            const aptDate = parseLocalDateTime(apt.appointmentTime) || new Date(apt.appointmentTime);
+            return (
             <motion.div 
               key={apt.id} 
               variants={itemVariants} 
@@ -199,15 +209,15 @@ const DoctorAppointments = () => {
                 <div className="flex md:flex-col items-center justify-start md:justify-center gap-3.5 md:w-28 shrink-0 pr-4 md:border-r border-slate-100">
                   <div className="flex flex-col items-center justify-center w-18 h-18 rounded-2xl bg-gradient-to-b from-emerald-50 to-teal-50 border border-emerald-100/90 shadow-2xs">
                     <span className="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">
-                      Tháng {new Date(apt.appointmentTime).getMonth() + 1}
+                      Tháng {aptDate.getMonth() + 1}
                     </span>
                     <span className="text-2xl font-black text-slate-900 leading-none mt-1">
-                      {new Date(apt.appointmentTime).getDate()}
+                      {aptDate.getDate()}
                     </span>
                   </div>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100/80 text-slate-700 text-xs font-bold whitespace-nowrap border border-slate-200/50">
                     <FiClock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                    <span>{new Date(apt.appointmentTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
+                    <span>{aptDate.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })}</span>
                   </div>
                 </div>
 
@@ -282,7 +292,8 @@ const DoctorAppointments = () => {
 
               </div>
             </motion.div>
-          ))}
+            );
+          })}
         </motion.div>
       )}
 

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useMemo } from 'react';
-import { Card, CardContent, Button, ErrorMessage, Input } from '../../components';
-import { FiPlus, FiX, FiCalendar, FiClock, FiActivity } from 'react-icons/fi';
+import { createPortal } from 'react-dom';
+import { Card, CardContent, Button, ErrorMessage, Input, Toast, ConfirmModal } from '../../components';
+import { FiPlus, FiX, FiCalendar, FiClock, FiActivity, FiCheckCircle, FiAlertTriangle, FiInfo } from 'react-icons/fi';
 import { scheduleService } from '../../services/schedule.service';
 import { consultationService } from '../../services/consultation.service';
 import type { ScheduleModel, TimeSlot } from '../../types/schedule';
@@ -9,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { MedicalCalendar, CalendarEventModal } from '../../components';
 import type { CalendarEvent } from '../../components/calendar/MedicalCalendar';
 import { motion, AnimatePresence } from 'framer-motion';
+import { formatDateVN, parseLocalDateTime } from '../../utils/formatters';
 
 const DoctorSchedule = () => {
   const { t } = useTranslation();
@@ -35,6 +37,17 @@ const DoctorSchedule = () => {
   // Calendar Event Modal state
   const [selectedEvent, setSelectedEvent] = useState<any>(null);
   const [isEventModalOpen, setIsEventModalOpen] = useState(false);
+
+  // Schedule creation result modal & toast & delete confirm states
+  const [scheduleResult, setScheduleResult] = useState<{
+    isOpen: boolean;
+    message: string;
+    createdDates: string[];
+    skippedDates: string[];
+    timeRange: string;
+  } | null>(null);
+  const [toast, setToast] = useState<{ type: 'success' | 'error' | 'info' | 'warning'; title: string; message?: string } | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<number | null>(null);
 
   const tomorrowStr = useMemo(() => {
     const now = new Date();
@@ -147,20 +160,23 @@ const DoctorSchedule = () => {
     try {
       setIsSubmitting(true);
       const res = await scheduleService.createScheduleRange({ startDate, endDate, startTime, endTime });
-      setIsAdding(false);
-      setStartDate('');
-      setEndDate('');
-      setStartTime('');
-      setEndTime('');
+      const timeRange = `${startTime} - ${endTime}`;
 
-      let alertMsg = res.message;
       if (res.createdDates.length > 0) {
-        alertMsg += `\nĐã tạo thành công: ${res.createdDates.length} ngày.`;
+        setIsAdding(false);
+        setStartDate('');
+        setEndDate('');
+        setStartTime('');
+        setEndTime('');
       }
-      if (res.skippedDates.length > 0) {
-        alertMsg += `\nĐã bỏ qua (trùng lịch): ${res.skippedDates.join(', ')}`;
-      }
-      alert(alertMsg);
+
+      setScheduleResult({
+        isOpen: true,
+        message: res.message,
+        createdDates: res.createdDates || [],
+        skippedDates: res.skippedDates || [],
+        timeRange,
+      });
 
       fetchData();
     } catch (err: any) {
@@ -170,9 +186,15 @@ const DoctorSchedule = () => {
     }
   };
 
-  const handleDelete = async (scheduleId: number) => {
+  const handleDelete = (scheduleId: number) => {
     if (deletingScheduleId) return;
-    if (!window.confirm(t('schedule.confirmDelete', 'Bạn có chắc chắn muốn xóa lịch làm việc này?'))) return;
+    setIsEventModalOpen(false);
+    setDeleteConfirmId(scheduleId);
+  };
+
+  const executeDeleteSchedule = async () => {
+    if (!deleteConfirmId || deletingScheduleId) return;
+    const scheduleId = deleteConfirmId;
 
     setDeletingScheduleId(scheduleId);
     try {
@@ -180,21 +202,36 @@ const DoctorSchedule = () => {
       if (!schedule) throw new Error("Schedule not found");
 
       const doctorId = await scheduleService.getDoctorId();
-      const slots = await scheduleService.getScheduleSlots(doctorId, schedule.workingDate);
+      const scheduleSlots = await scheduleService.getScheduleSlots(doctorId, schedule.workingDate);
 
-      const hasBooked = slots.some(slot => slot.booked);
+      const hasBooked = scheduleSlots.some(slot => slot.booked);
       if (hasBooked) {
-        alert(t('schedule.cannotDeleteBooked', 'Lịch làm việc này đã có bệnh nhân đặt khám, không thể xóa.'));
+        setDeleteConfirmId(null);
+        setToast({
+          type: 'warning',
+          title: 'Không thể xóa lịch làm việc',
+          message: t('schedule.cannotDeleteBooked', 'Lịch làm việc này đã có bệnh nhân đặt khám, không thể xóa.'),
+        });
         return;
       }
 
       await scheduleService.deleteSchedule(scheduleId);
+      setDeleteConfirmId(null);
+      setToast({
+        type: 'success',
+        title: 'Đã xóa lịch làm việc',
+        message: `Đã xóa lịch làm việc ngày ${formatDateVN(schedule.workingDate)}.`,
+      });
       fetchData();
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to delete schedule');
+      setDeleteConfirmId(null);
+      setToast({
+        type: 'error',
+        title: 'Xóa lịch thất bại',
+        message: err.response?.data?.message || 'Không thể xóa lịch làm việc này.',
+      });
     } finally {
       setDeletingScheduleId(null);
-      setIsEventModalOpen(false);
     }
   };
 
@@ -205,7 +242,11 @@ const DoctorSchedule = () => {
       const data = await scheduleService.getScheduleSlots(schedule.doctorId!, schedule.workingDate);
       setSlots(data);
     } catch (err: any) {
-      alert(err.response?.data?.message || 'Failed to fetch slots');
+      setToast({
+        type: 'error',
+        title: 'Không thể tải danh sách ca khám',
+        message: err.response?.data?.message || 'Đã có lỗi xảy ra khi tải khung giờ.',
+      });
       setSlots([]);
     } finally {
       setLoadingSlots(false);
@@ -485,7 +526,8 @@ const DoctorSchedule = () => {
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                   {slots.map((slot) => {
-                    const startTime = new Date(slot.startDateTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+                    const slotStart = parseLocalDateTime(slot.startDateTime) || new Date(slot.startDateTime);
+                    const startTimeStr = slotStart.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
 
                     return (
                       <div
@@ -496,7 +538,7 @@ const DoctorSchedule = () => {
                           }`}
                       >
                         <div className={`text-base font-bold tracking-tight ${slot.booked ? 'text-slate-500' : 'text-slate-800 group-hover:text-indigo-700 transition-colors'}`}>
-                          {startTime}
+                          {startTimeStr}
                         </div>
                         <div className={`text-xs px-3 py-1 rounded-full font-bold uppercase tracking-wider ${slot.booked
                           ? 'bg-slate-200 text-slate-600'
@@ -512,6 +554,177 @@ const DoctorSchedule = () => {
               )}
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Styled Schedule Registration Result Modal */}
+      {scheduleResult?.isOpen && createPortal(
+        <div
+          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setScheduleResult(null);
+          }}
+        >
+          {(() => {
+            const hasCreated = scheduleResult.createdDates.length > 0;
+            const hasSkipped = scheduleResult.skippedDates.length > 0;
+            const isFullSuccess = hasCreated && !hasSkipped;
+            const isWarningOnly = !hasCreated && hasSkipped;
+
+            const theme = isFullSuccess
+              ? {
+                  headerBg: 'bg-gradient-to-r from-emerald-50 via-teal-50/50 to-white',
+                  badgeBg: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+                  badgeText: 'Đăng ký thành công',
+                  iconBox: 'bg-emerald-500 text-white shadow-sm shadow-emerald-500/25',
+                  icon: <FiCheckCircle className="w-5 h-5 stroke-[2.5]" />,
+                  title: 'Đã tạo lịch làm việc mới',
+                  subtitle: 'Lịch làm việc đã được ghi nhận và gửi Trưởng khoa phê duyệt.',
+                  btnClass: 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/20',
+                }
+              : isWarningOnly
+              ? {
+                  headerBg: 'bg-gradient-to-r from-amber-50 via-orange-50/40 to-white',
+                  badgeBg: 'bg-amber-100 text-amber-800 border-amber-200',
+                  badgeText: 'Trùng lịch làm việc',
+                  iconBox: 'bg-amber-500 text-white shadow-sm shadow-amber-500/25',
+                  icon: <FiAlertTriangle className="w-5 h-5 stroke-[2.5]" />,
+                  title: 'Không có ngày mới nào được tạo',
+                  subtitle: 'Tất cả các ngày bạn chọn đều đã có lịch làm việc trước đó.',
+                  btnClass: 'bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 shadow-amber-500/20',
+                }
+              : {
+                  headerBg: 'bg-gradient-to-r from-teal-50 via-emerald-50/40 to-white',
+                  badgeBg: 'bg-teal-100 text-teal-800 border-teal-200',
+                  badgeText: 'Hoàn tất một phần',
+                  iconBox: 'bg-teal-600 text-white shadow-sm shadow-teal-600/25',
+                  icon: <FiInfo className="w-5 h-5 stroke-[2.5]" />,
+                  title: 'Đăng ký lịch làm việc hoàn tất',
+                  subtitle: 'Một số ngày đã được tạo mới, các ngày trùng lịch được bỏ qua tự động.',
+                  btnClass: 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 shadow-emerald-600/20',
+                };
+
+            return (
+              <div
+                className="bg-white rounded-3xl shadow-2xl border border-slate-100 w-full max-w-lg overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+                role="dialog"
+                aria-modal="true"
+              >
+                <div className={`px-6 pt-5 pb-4 border-b border-slate-100 flex items-center justify-between gap-3 ${theme.headerBg}`}>
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 ${theme.iconBox}`}>
+                      {theme.icon}
+                    </div>
+                    <div className="min-w-0">
+                      <span className={`inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full border ${theme.badgeBg}`}>
+                        {theme.badgeText}
+                      </span>
+                      <h3 className="text-lg font-extrabold text-slate-900 mt-1 tracking-tight leading-snug">
+                        {theme.title}
+                      </h3>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setScheduleResult(null)}
+                    className="w-8 h-8 rounded-full bg-white/80 hover:bg-slate-100 text-slate-400 hover:text-slate-700 flex items-center justify-center transition-colors border border-slate-200/70 shrink-0 cursor-pointer"
+                    title="Đóng"
+                  >
+                    <FiX className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="p-6 space-y-4">
+                  <p className="text-sm text-slate-600 leading-relaxed font-medium">
+                    {theme.subtitle}
+                  </p>
+
+                  {hasCreated && (
+                    <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200/80 p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-emerald-800 uppercase tracking-wider flex items-center gap-1.5">
+                          <FiCheckCircle className="w-4 h-4 text-emerald-600 shrink-0" />
+                          Đã tạo thành công ({scheduleResult.createdDates.length} ngày)
+                        </span>
+                        <span className="text-xs font-semibold text-emerald-700 bg-white px-2.5 py-0.5 rounded-lg border border-emerald-200/70 whitespace-nowrap">
+                          {scheduleResult.timeRange}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-0.5">
+                        {scheduleResult.createdDates.map((d) => (
+                          <span
+                            key={`created-${d}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-emerald-800 border border-emerald-200/80 text-xs font-semibold shadow-2xs"
+                          >
+                            <FiCalendar className="w-3 h-3 text-emerald-500 shrink-0" />
+                            {formatDateVN(d)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {hasSkipped && (
+                    <div className="rounded-2xl bg-amber-50/70 border border-amber-200/80 p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-amber-900 uppercase tracking-wider flex items-center gap-1.5">
+                          <FiAlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          Đã bỏ qua do trùng lịch ({scheduleResult.skippedDates.length} ngày)
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto pt-0.5">
+                        {scheduleResult.skippedDates.map((d) => (
+                          <span
+                            key={`skipped-${d}`}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white text-amber-900 border border-amber-200/90 text-xs font-semibold shadow-2xs"
+                          >
+                            <FiCalendar className="w-3 h-3 text-amber-500 shrink-0" />
+                            {formatDateVN(d)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="px-6 py-4 bg-slate-50/80 border-t border-slate-100 flex items-center justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setScheduleResult(null)}
+                    className={`px-6 py-2.5 rounded-xl text-white font-bold text-sm shadow-md transition-all cursor-pointer active:scale-95 ${theme.btnClass}`}
+                  >
+                    Đã hiểu
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+        </div>,
+        document.body
+      )}
+
+      {/* Delete Schedule Confirmation Modal */}
+      <ConfirmModal
+        isOpen={deleteConfirmId !== null}
+        onClose={() => setDeleteConfirmId(null)}
+        onConfirm={executeDeleteSchedule}
+        badge="Xóa lịch làm việc"
+        title="Xác nhận xóa lịch"
+        message={t('schedule.confirmDelete', 'Bạn có chắc chắn muốn xóa lịch làm việc này? Hành động này không thể hoàn tác.')}
+        confirmText="Xóa lịch"
+        variant="danger"
+        isLoading={deletingScheduleId !== null}
+      />
+
+      {/* Floating Modern Toast Notification */}
+      {toast && (
+        <div className="fixed top-20 right-6 z-50">
+          <Toast
+            type={toast.type}
+            title={toast.title}
+            message={toast.message}
+            onClose={() => setToast(null)}
+          />
         </div>
       )}
     </div>
